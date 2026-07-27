@@ -18,6 +18,9 @@ extension Notification.Name {
     static let settingsThumbnailStyleChanged = Notification.Name("settingsThumbnailStyleChanged")
     static let settingsShowFileSizeChanged = Notification.Name("settingsShowFileSizeChanged")
     static let settingsCardCornerRadiusChanged = Notification.Name("settingsCardCornerRadiusChanged")
+
+    static let settingsHotKeyChanged = Notification.Name("settingsHotKeyChanged")
+    static let settingsExcludedAppsChanged = Notification.Name("settingsExcludedAppsChanged")
 }
 
 final class SettingsStore {
@@ -26,7 +29,6 @@ final class SettingsStore {
     private let defaults = UserDefaults.standard
 
     private enum Keys {
-        static let showMenuBarIcon = "settings.showMenuBarIcon"
         static let showInDock = "settings.showInDock"
         static let clipboardMonitoringEnabled = "settings.clipboardMonitoringEnabled"
         static let captureFiles = "settings.captureFiles"
@@ -41,10 +43,19 @@ final class SettingsStore {
         static let thumbnailStyle = "settings.thumbnailStyle"
         static let showFileSizeInGrid = "settings.showFileSizeInGrid"
         static let cardCornerRadius = "settings.cardCornerRadius"
+        static let maxTextItems = "settings.maxTextItems"
+        static let maxImageItems = "settings.maxImageItems"
+        static let maxFileItems = "settings.maxFileItems"
+        static let skipConcealedContent = "settings.skipConcealedContent"
+        static let excludedAppBundleIDs = "settings.excludedAppBundleIDs"
+        static let excludedAppNames = "settings.excludedAppNames"
+        static let globalHotKeyEnabled = "settings.globalHotKeyEnabled"
+        static let globalHotKeyKeyCode = "settings.globalHotKeyKeyCode"
+        static let globalHotKeyModifiers = "settings.globalHotKeyModifiers"
+        static let playCaptureSound = "settings.playCaptureSound"
     }
 
     private enum Defaults {
-        static let showMenuBarIcon = true
         static let showInDock = false
         static let clipboardMonitoringEnabled = true
         static let captureFiles = true
@@ -59,11 +70,18 @@ final class SettingsStore {
         static let thumbnailStyle = "contain"
         static let showFileSizeInGrid = true
         static let cardCornerRadius = 12
+        static let maxTextItems = 0      // 0 = no per-type cap (overall limit still applies)
+        static let maxImageItems = 0
+        static let maxFileItems = 0
+        static let skipConcealedContent = true
+        static let globalHotKeyEnabled = true
+        static let globalHotKeyKeyCode = 9        // kVK_ANSI_V
+        static let globalHotKeyModifiers = 768    // cmdKey | shiftKey (Carbon)
+        static let playCaptureSound = false
     }
 
     private init() {
         defaults.register(defaults: [
-            Keys.showMenuBarIcon: Defaults.showMenuBarIcon,
             Keys.showInDock: Defaults.showInDock,
             Keys.clipboardMonitoringEnabled: Defaults.clipboardMonitoringEnabled,
             Keys.captureFiles: Defaults.captureFiles,
@@ -78,6 +96,14 @@ final class SettingsStore {
             Keys.thumbnailStyle: Defaults.thumbnailStyle,
             Keys.showFileSizeInGrid: Defaults.showFileSizeInGrid,
             Keys.cardCornerRadius: Defaults.cardCornerRadius,
+            Keys.maxTextItems: Defaults.maxTextItems,
+            Keys.maxImageItems: Defaults.maxImageItems,
+            Keys.maxFileItems: Defaults.maxFileItems,
+            Keys.skipConcealedContent: Defaults.skipConcealedContent,
+            Keys.globalHotKeyEnabled: Defaults.globalHotKeyEnabled,
+            Keys.globalHotKeyKeyCode: Defaults.globalHotKeyKeyCode,
+            Keys.globalHotKeyModifiers: Defaults.globalHotKeyModifiers,
+            Keys.playCaptureSound: Defaults.playCaptureSound,
         ])
     }
 
@@ -98,14 +124,6 @@ final class SettingsStore {
     
     private func string(forKey key: String, default defaultValue: String) -> String {
         return defaults.string(forKey: key) ?? defaultValue
-    }
-
-    var showMenuBarIcon: Bool {
-        get { bool(forKey: Keys.showMenuBarIcon, default: Defaults.showMenuBarIcon) }
-        set {
-            defaults.set(newValue, forKey: Keys.showMenuBarIcon)
-            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
-        }
     }
 
     var showInDock: Bool {
@@ -203,6 +221,99 @@ final class SettingsStore {
             NotificationCenter.default.post(name: .settingsDidChange, object: nil)
         }
     }
+
+    // MARK: - Per-Type Limits (0 = no per-type cap)
+
+    var maxTextItems: Int {
+        get { int(forKey: Keys.maxTextItems, default: Defaults.maxTextItems) }
+        set {
+            defaults.set(newValue, forKey: Keys.maxTextItems)
+            NotificationCenter.default.post(name: .settingsMaxItemsChanged, object: nil)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    var maxImageItems: Int {
+        get { int(forKey: Keys.maxImageItems, default: Defaults.maxImageItems) }
+        set {
+            defaults.set(newValue, forKey: Keys.maxImageItems)
+            NotificationCenter.default.post(name: .settingsMaxItemsChanged, object: nil)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    var maxFileItems: Int {
+        get { int(forKey: Keys.maxFileItems, default: Defaults.maxFileItems) }
+        set {
+            defaults.set(newValue, forKey: Keys.maxFileItems)
+            NotificationCenter.default.post(name: .settingsMaxItemsChanged, object: nil)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    // MARK: - Privacy
+
+    var skipConcealedContent: Bool {
+        get { bool(forKey: Keys.skipConcealedContent, default: Defaults.skipConcealedContent) }
+        set {
+            defaults.set(newValue, forKey: Keys.skipConcealedContent)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    /// Bundle IDs whose copies are never captured
+    var excludedAppBundleIDs: [String] {
+        get { defaults.stringArray(forKey: Keys.excludedAppBundleIDs) ?? [] }
+        set {
+            defaults.set(newValue, forKey: Keys.excludedAppBundleIDs)
+            NotificationCenter.default.post(name: .settingsExcludedAppsChanged, object: nil)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    /// Display names parallel to excludedAppBundleIDs (for the settings list)
+    var excludedAppNames: [String] {
+        get { defaults.stringArray(forKey: Keys.excludedAppNames) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.excludedAppNames) }
+    }
+
+    // MARK: - Global Hotkey
+
+    var globalHotKeyEnabled: Bool {
+        get { bool(forKey: Keys.globalHotKeyEnabled, default: Defaults.globalHotKeyEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.globalHotKeyEnabled)
+            NotificationCenter.default.post(name: .settingsHotKeyChanged, object: nil)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    var globalHotKeyKeyCode: Int {
+        get { int(forKey: Keys.globalHotKeyKeyCode, default: Defaults.globalHotKeyKeyCode) }
+        set { defaults.set(newValue, forKey: Keys.globalHotKeyKeyCode) }
+    }
+
+    var globalHotKeyModifiers: Int {
+        get { int(forKey: Keys.globalHotKeyModifiers, default: Defaults.globalHotKeyModifiers) }
+        set { defaults.set(newValue, forKey: Keys.globalHotKeyModifiers) }
+    }
+
+    func setGlobalHotKey(keyCode: Int, modifiers: Int) {
+        defaults.set(keyCode, forKey: Keys.globalHotKeyKeyCode)
+        defaults.set(modifiers, forKey: Keys.globalHotKeyModifiers)
+        NotificationCenter.default.post(name: .settingsHotKeyChanged, object: nil)
+        NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+    }
+
+    // MARK: - Feedback
+
+    var playCaptureSound: Bool {
+        get { bool(forKey: Keys.playCaptureSound, default: Defaults.playCaptureSound) }
+        set {
+            defaults.set(newValue, forKey: Keys.playCaptureSound)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
     
     // MARK: - Appearance Settings
     
@@ -263,24 +374,23 @@ final class SettingsStore {
     }
 
     func resetToDefaults() {
-        defaults.removeObject(forKey: Keys.showMenuBarIcon)
-        defaults.removeObject(forKey: Keys.showInDock)
-        defaults.removeObject(forKey: Keys.clipboardMonitoringEnabled)
-        defaults.removeObject(forKey: Keys.captureFiles)
-        defaults.removeObject(forKey: Keys.captureImages)
-        defaults.removeObject(forKey: Keys.captureText)
-        defaults.removeObject(forKey: Keys.pollingInterval)
-        defaults.removeObject(forKey: Keys.maxFileSizeMB)
-        defaults.removeObject(forKey: Keys.maxTextLength)
-        defaults.removeObject(forKey: Keys.maxItems)
-        defaults.removeObject(forKey: Keys.autoClearDays)
-        defaults.removeObject(forKey: Keys.ignoreDuplicates)
-        defaults.removeObject(forKey: Keys.thumbnailStyle)
-        defaults.removeObject(forKey: Keys.showFileSizeInGrid)
-        defaults.removeObject(forKey: Keys.cardCornerRadius)
+        // Every settings key uses the "settings." prefix; removing by prefix
+        // keeps this from drifting out of sync as keys are added
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("settings.") {
+            defaults.removeObject(forKey: key)
+        }
+        // View mode / density live under GridDensityManager's bare keys
+        defaults.removeObject(forKey: "gridDensity")
+        defaults.removeObject(forKey: "viewMode")
 
         _ = setLaunchAtLoginEnabled(false)
 
+        NotificationCenter.default.post(name: .settingsHotKeyChanged, object: nil)
+        NotificationCenter.default.post(name: .settingsExcludedAppsChanged, object: nil)
+        NotificationCenter.default.post(name: .settingsShowInDockChanged, object: nil)
+        NotificationCenter.default.post(name: .gridDensityChanged, object: nil)
+        NotificationCenter.default.post(name: .viewModeChanged, object: nil)
+        NotificationCenter.default.post(name: .settingsPollingIntervalChanged, object: nil)
         NotificationCenter.default.post(name: .settingsDidReset, object: nil)
         NotificationCenter.default.post(name: .settingsDidChange, object: nil)
     }

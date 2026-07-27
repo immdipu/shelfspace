@@ -1,11 +1,23 @@
 import Cocoa
 
 final class StorageSettingsViewController: SettingsPaneViewController {
-    private let maxItemsPopup = NSPopUpButton()
-    private let autoClearPopup = NSPopUpButton()
+    private lazy var maxItemsPopup = makeSmallPopup(titles: maxItemsOptions.map { "\($0)" }, action: #selector(maxItemsChanged))
+    private lazy var autoClearPopup = makeSmallPopup(titles: autoClearOptions.map { $0.label }, action: #selector(autoClearChanged))
+    private lazy var maxTextPopup = makeSmallPopup(titles: perTypeTitles, action: #selector(maxTextItemsChanged))
+    private lazy var maxImagesPopup = makeSmallPopup(titles: perTypeTitles, action: #selector(maxImageItemsChanged))
+    private lazy var maxFilesPopup = makeSmallPopup(titles: perTypeTitles, action: #selector(maxFileItemsChanged))
     private let storageUsedLabel = NSTextField(labelWithString: "—")
 
     private let maxItemsOptions = [200, 500, 1000, 2000]
+    // 0 = no per-type cap; the overall limit still applies
+    private let perTypeOptions = [0, 50, 100, 200, 500, 1000, 2000]
+    private var perTypeTitles: [String] {
+        perTypeOptions.map { $0 == 0 ? "No limit" : "\($0)" }
+    }
+    private func perTypeTitle(_ value: Int) -> String {
+        value == 0 ? "No limit" : "\(value)"
+    }
+
     private let autoClearOptions: [(label: String, days: Int)] = [
         ("Never", 0),
         ("1 day", 1),
@@ -23,43 +35,46 @@ final class StorageSettingsViewController: SettingsPaneViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        configureControls()
-        buildSections()
-        syncUI()
-
-        NotificationCenter.default.addObserver(self, selector: #selector(syncUI), name: .settingsDidChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(syncUI), name: .settingsDidReset, object: nil)
-    }
-
-    deinit { NotificationCenter.default.removeObserver(self) }
-
-    private func configureControls() {
-        maxItemsPopup.controlSize = .small
-        maxItemsPopup.font = NSFont.systemFont(ofSize: 11)
-        maxItemsPopup.addItems(withTitles: maxItemsOptions.map { "\($0)" })
-        maxItemsPopup.target = self
-        maxItemsPopup.action = #selector(maxItemsChanged)
-
-        autoClearPopup.controlSize = .small
-        autoClearPopup.font = NSFont.systemFont(ofSize: 11)
-        autoClearPopup.addItems(withTitles: autoClearOptions.map { $0.label })
-        autoClearPopup.target = self
-        autoClearPopup.action = #selector(autoClearChanged)
-
         storageUsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         storageUsedLabel.textColor = AppColors.textSecondary
+        buildSections()
+        applyState()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(storageDidChange),
+            name: .storageDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func storageDidChange() {
+        updateStorageUsage()
     }
 
     private func buildSections() {
-        let retentionSection = makeSection(
+        addSection(makeSection(
             title: "Retention",
             rows: [
-                makeRow(label: "Maximum items", control: maxItemsPopup),
-                makeRow(label: "Auto-clear after", control: autoClearPopup)
+                makeRow(
+                    label: "Maximum items",
+                    description: "Oldest unpinned items are removed past this; pinned items are never touched",
+                    control: maxItemsPopup
+                ),
+                makeRow(label: "Auto-clear items older than", control: autoClearPopup)
             ]
-        )
+        ))
 
-        let actionsSection = makeSection(
+        addSection(makeSection(
+            title: "Per-Type Limits",
+            rows: [
+                makeRow(label: "Text clips", control: maxTextPopup),
+                makeRow(label: "Images", control: maxImagesPopup),
+                makeRow(label: "Files", control: maxFilesPopup)
+            ]
+        ))
+
+        addSection(makeSection(
             title: "Actions",
             rows: [
                 makeActionRow(
@@ -76,9 +91,9 @@ final class StorageSettingsViewController: SettingsPaneViewController {
                     isDestructive: true
                 )
             ]
-        )
+        ))
 
-        let storageSection = makeSection(
+        addSection(makeSection(
             title: "Storage",
             rows: [
                 makeRow(label: "Storage used", control: storageUsedLabel),
@@ -89,63 +104,7 @@ final class StorageSettingsViewController: SettingsPaneViewController {
                     action: #selector(openStorageFolder)
                 )
             ]
-        )
-
-        addSection(retentionSection)
-        addSection(actionsSection)
-        addSection(storageSection)
-    }
-
-    private func makeActionRow(title: String, description: String, buttonTitle: String, action: Selector, isDestructive: Bool = false) -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-
-        let textStack = NSView()
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(textStack)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = NSFont.systemFont(ofSize: 13)
-        titleLabel.textColor = AppColors.textPrimary
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        textStack.addSubview(titleLabel)
-
-        let descLabel = NSTextField(labelWithString: description)
-        descLabel.font = NSFont.systemFont(ofSize: 10)
-        descLabel.textColor = AppColors.textTertiary
-        descLabel.translatesAutoresizingMaskIntoConstraints = false
-        textStack.addSubview(descLabel)
-
-        let button = NSButton(title: buttonTitle, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.font = NSFont.systemFont(ofSize: 11)
-        if isDestructive {
-            button.contentTintColor = AppColors.error
-        }
-        button.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(button)
-
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: textStack.topAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: textStack.leadingAnchor),
-            titleLabel.trailingAnchor.constraint(equalTo: textStack.trailingAnchor),
-
-            descLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-            descLabel.leadingAnchor.constraint(equalTo: textStack.leadingAnchor),
-            descLabel.trailingAnchor.constraint(equalTo: textStack.trailingAnchor),
-            descLabel.bottomAnchor.constraint(equalTo: textStack.bottomAnchor),
-
-            textStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            textStack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-
-            button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-
-            container.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-        ])
-
-        return container
+        ))
     }
 
     @objc private func maxItemsChanged() {
@@ -160,37 +119,58 @@ final class StorageSettingsViewController: SettingsPaneViewController {
         SettingsStore.shared.autoClearDays = autoClearOptions[index].days
     }
 
+    @objc private func maxTextItemsChanged() {
+        let index = maxTextPopup.indexOfSelectedItem
+        guard perTypeOptions.indices.contains(index) else { return }
+        SettingsStore.shared.maxTextItems = perTypeOptions[index]
+    }
+
+    @objc private func maxImageItemsChanged() {
+        let index = maxImagesPopup.indexOfSelectedItem
+        guard perTypeOptions.indices.contains(index) else { return }
+        SettingsStore.shared.maxImageItems = perTypeOptions[index]
+    }
+
+    @objc private func maxFileItemsChanged() {
+        let index = maxFilesPopup.indexOfSelectedItem
+        guard perTypeOptions.indices.contains(index) else { return }
+        SettingsStore.shared.maxFileItems = perTypeOptions[index]
+    }
+
     @objc private func clearUnpinned() {
-        NotificationCenter.default.post(name: .settingsDidRequestClearUnpinned, object: nil)
-        refreshStorageUsageSoon()
+        confirm(
+            "Clear unpinned items?",
+            informative: "All items except pinned ones will be removed. This can't be undone.",
+            confirmTitle: "Clear",
+            destructive: true
+        ) {
+            NotificationCenter.default.post(name: .settingsDidRequestClearUnpinned, object: nil)
+        }
     }
 
     @objc private func clearAll() {
-        let alert = NSAlert()
-        alert.messageText = "Clear all history?"
-        alert.informativeText = "This removes all items, including pinned ones. This action can't be undone."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Clear All")
-        alert.addButton(withTitle: "Cancel")
-
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
+        confirm(
+            "Clear all history?",
+            informative: "This removes all items, including pinned ones. This action can't be undone.",
+            confirmTitle: "Clear All",
+            destructive: true
+        ) {
             NotificationCenter.default.post(name: .settingsDidRequestClearAll, object: nil)
-            refreshStorageUsageSoon()
         }
     }
 
     @objc private func openStorageFolder() {
         let url = PersistenceManager.shared.appSupportURL
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    @objc private func syncUI() {
+    override func applyState() {
         let settings = SettingsStore.shared
 
-        if let index = maxItemsOptions.firstIndex(of: settings.maxItems) {
-            maxItemsPopup.selectItem(at: index)
-        }
+        select(settings.maxItems, in: maxItemsPopup, options: maxItemsOptions) { "\($0)" }
+        select(settings.maxTextItems, in: maxTextPopup, options: perTypeOptions, format: perTypeTitle)
+        select(settings.maxImageItems, in: maxImagesPopup, options: perTypeOptions, format: perTypeTitle)
+        select(settings.maxFileItems, in: maxFilesPopup, options: perTypeOptions, format: perTypeTitle)
 
         if let index = autoClearOptions.firstIndex(where: { $0.days == settings.autoClearDays }) {
             autoClearPopup.selectItem(at: index)
@@ -200,15 +180,15 @@ final class StorageSettingsViewController: SettingsPaneViewController {
     }
 
     private func updateStorageUsage() {
-        let bytes = PersistenceManager.shared.storageUsageBytes()
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        storageUsedLabel.stringValue = formatter.string(fromByteCount: bytes)
-    }
-
-    private func refreshStorageUsageSoon() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.updateStorageUsage()
+        // Off the main thread — walking the storage folder can be slow
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let bytes = PersistenceManager.shared.storageUsageBytes()
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .file
+            let text = formatter.string(fromByteCount: bytes)
+            DispatchQueue.main.async {
+                self?.storageUsedLabel.stringValue = text
+            }
         }
     }
 }

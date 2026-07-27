@@ -28,6 +28,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenuBar()
         setupPopover()
         setupClipboardMonitor()
+        setupGlobalHotKey()
+
+        applyActivationPolicy()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyActivationPolicy),
+            name: .settingsShowInDockChanged,
+            object: nil
+        )
+
+        // Dev convenience: `open ShelfSpace.app --args --settings`
+        if CommandLine.arguments.contains("--settings") {
+            showSettingsWindow()
+        }
+    }
+
+    @objc private func applyActivationPolicy() {
+        NSApp.setActivationPolicy(SettingsStore.shared.showInDock ? .regular : .accessory)
+    }
+
+    private func setupGlobalHotKey() {
+        HotKeyManager.shared.start { [weak self] in
+            guard let self = self else { return }
+            if self.popover.isShown {
+                self.closePopover(nil)
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                self.showPopover(nil)
+            }
+        }
     }
     
     func applicationWillTerminate(_ notification: Notification) {
@@ -89,6 +119,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         fileShelfViewController = FileShelfViewController()
         popover.contentViewController = fileShelfViewController
+        // Load the view now so persisted items, retention, and orphan cleanup
+        // run at launch instead of on first popover open
+        _ = fileShelfViewController.view
     }
     
     private func setupClipboardMonitor() {
