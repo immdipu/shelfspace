@@ -1,5 +1,10 @@
 import Cocoa
 
+extension Notification.Name {
+    /// Posted when the pointer has left the popover and it should auto-close
+    static let popoverShouldAutoClose = Notification.Name("popoverShouldAutoClose")
+}
+
 class FileShelfViewController: NSViewController {
     // MARK: - UI Components
 
@@ -33,6 +38,7 @@ class FileShelfViewController: NSViewController {
     var filteredItems: [FileShelfItem] = []
     var maxItems: Int { SettingsStore.shared.maxItems }
     let tempDirectory: URL
+    private var autoCloseTimer: Timer?
 
     // MARK: - Initialization
 
@@ -82,6 +88,58 @@ class FileShelfViewController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(captureTypesChanged), name: .settingsCaptureTypesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(itemLimitsChanged), name: .settingsMaxItemsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(retentionChanged), name: .settingsRetentionChanged, object: nil)
+
+        // Track the pointer over the whole popover for the auto-close setting
+        view.addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    // MARK: - Auto-Close on Pointer Exit
+
+    override func mouseEntered(with event: NSEvent) {
+        cancelAutoClose()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard SettingsStore.shared.autoClosePopover, view.window != nil else { return }
+        scheduleAutoClose()
+    }
+
+    private func scheduleAutoClose() {
+        autoCloseTimer?.invalidate()
+        // Grace period, re-checked so a drag in progress or a quick return
+        // of the pointer never closes the popover under the user
+        autoCloseTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] timer in
+            guard let self = self, let window = self.view.window, window.isVisible else {
+                timer.invalidate()
+                return
+            }
+            // Mid-drag (or any button held): keep waiting
+            if NSEvent.pressedMouseButtons != 0 { return }
+            // Pointer came back without a mouseEntered (e.g. over the arrow)
+            if window.frame.contains(NSEvent.mouseLocation) {
+                timer.invalidate()
+                self.autoCloseTimer = nil
+                return
+            }
+            timer.invalidate()
+            self.autoCloseTimer = nil
+            NotificationCenter.default.post(name: .popoverShouldAutoClose, object: nil)
+        }
+    }
+
+    private func cancelAutoClose() {
+        autoCloseTimer?.invalidate()
+        autoCloseTimer = nil
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        cancelAutoClose()
     }
 
     @objc private func itemLimitsChanged() {

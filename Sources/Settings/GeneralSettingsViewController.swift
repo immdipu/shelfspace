@@ -4,6 +4,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
     private lazy var launchAtLoginToggle = makeSwitch(action: #selector(launchAtLoginChanged))
     private lazy var showInDockToggle = makeSwitch(action: #selector(showInDockChanged))
     private lazy var hotKeyEnabledToggle = makeSwitch(action: #selector(hotKeyEnabledChanged))
+    private lazy var autoCloseToggle = makeSwitch(action: #selector(autoCloseChanged))
     private let hotKeyRecorder = HotKeyRecorderButton()
 
     init() {
@@ -29,6 +30,17 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
                     label: "Show in Dock",
                     description: "Also show ShelfSpace in the Dock and app switcher",
                     control: showInDockToggle
+                )
+            ]
+        ))
+
+        addSection(makeSection(
+            title: "Popover",
+            rows: [
+                makeRow(
+                    label: "Close when pointer leaves",
+                    description: "The popover closes on its own shortly after your cursor moves out of it",
+                    control: autoCloseToggle
                 )
             ]
         ))
@@ -67,9 +79,14 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         SettingsStore.shared.globalHotKeyEnabled = hotKeyEnabledToggle.state == .on
     }
 
+    @objc private func autoCloseChanged() {
+        SettingsStore.shared.autoClosePopover = autoCloseToggle.state == .on
+    }
+
     override func applyState() {
         launchAtLoginToggle.state = SettingsStore.shared.launchAtLoginEnabled ? .on : .off
         showInDockToggle.state = SettingsStore.shared.showInDock ? .on : .off
+        autoCloseToggle.state = SettingsStore.shared.autoClosePopover ? .on : .off
         hotKeyEnabledToggle.state = SettingsStore.shared.globalHotKeyEnabled ? .on : .off
         hotKeyRecorder.isEnabled = SettingsStore.shared.globalHotKeyEnabled
         hotKeyRecorder.refreshTitle()
