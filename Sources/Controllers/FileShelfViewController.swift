@@ -142,6 +142,52 @@ class FileShelfViewController: NSViewController {
         cancelAutoClose()
     }
 
+    /// Staggered entrance for the visible cards when the popover opens —
+    /// each card slides up and fades in slightly after the previous one.
+    func animateOpenCascade() {
+        guard isViewLoaded else { return }
+
+        let cells = collectionView.visibleItems()
+            .compactMap { item -> (view: NSView, y: CGFloat)? in
+                guard item.view.layer != nil else { return nil }
+                return (item.view, item.view.frame.minY)
+            }
+            .sorted { $0.y < $1.y }
+
+        let baseDelay: CFTimeInterval = 0.06
+        let step: CFTimeInterval = 0.025
+        let maxStaggered = 14  // beyond this, cards share the last delay
+
+        for (index, cell) in cells.enumerated() {
+            guard let layer = cell.view.layer else { continue }
+            layer.removeAnimation(forKey: "openCascade")
+
+            let delay = baseDelay + step * CFTimeInterval(min(index, maxStaggered))
+
+            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = cell.view.isFlipped ? 14 : -14
+            rise.toValue = 0
+
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.96
+            scale.toValue = 1.0
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.0
+            fade.toValue = 1.0
+
+            let group = CAAnimationGroup()
+            group.animations = [rise, scale, fade]
+            group.duration = 0.28
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.beginTime = CACurrentMediaTime() + delay
+            // Hidden until its turn, then animates in
+            group.fillMode = .backwards
+
+            layer.add(group, forKey: "openCascade")
+        }
+    }
+
     @objc private func itemLimitsChanged() {
         let before = items.count
         enforceItemLimits()

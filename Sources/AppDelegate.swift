@@ -194,27 +194,54 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             layer.anchorPoint = anchor
         }
 
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        let fade = CABasicAnimation(keyPath: "opacity")
+        let group = CAAnimationGroup()
         if opening {
-            scale.fromValue = 0.94
+            // Springy grow out of the menu bar with a slight drop and overshoot
+            let scale = CASpringAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.86
             scale.toValue = 1.0
-            fade.fromValue = 0.6
+            scale.damping = 15
+            scale.stiffness = 280
+            scale.mass = 0.9
+            scale.initialVelocity = 4
+            scale.duration = scale.settlingDuration
+
+            let drop = CASpringAnimation(keyPath: "transform.translation.y")
+            drop.fromValue = view.isFlipped ? -10 : 10   // start tucked toward the bar
+            drop.toValue = 0
+            drop.damping = 15
+            drop.stiffness = 280
+            drop.mass = 0.9
+            drop.duration = drop.settlingDuration
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.0
             fade.toValue = 1.0
+            fade.duration = 0.16
+
+            group.animations = [scale, drop, fade]
+            group.duration = scale.settlingDuration
         } else {
+            // Suck back up into the menu bar
+            let scale = CABasicAnimation(keyPath: "transform.scale")
             scale.fromValue = 1.0
-            scale.toValue = 0.96
+            scale.toValue = 0.9
+
+            let lift = CABasicAnimation(keyPath: "transform.translation.y")
+            lift.fromValue = 0
+            lift.toValue = view.isFlipped ? -12 : 12
+
+            let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 1.0
             fade.toValue = 0.0
-        }
 
-        let group = CAAnimationGroup()
-        group.animations = [scale, fade]
-        group.duration = opening ? 0.22 : 0.14
-        group.timingFunction = CAMediaTimingFunction(name: opening ? .easeOut : .easeIn)
-        // Keep the collapsed end state visible until performClose runs
+            group.animations = [scale, lift, fade]
+            group.duration = 0.16
+            group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            // Keep the collapsed end state visible until performClose runs
+            group.fillMode = .forwards
+        }
         group.isRemovedOnCompletion = opening
-        if !opening { group.fillMode = .forwards }
 
         CATransaction.begin()
         CATransaction.setCompletionBlock {
@@ -226,6 +253,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         layer.add(group, forKey: "popoverToggle")
         CATransaction.commit()
+
+        if opening {
+            fileShelfViewController.animateOpenCascade()
+        }
     }
     
     @objc func quitApp() {
