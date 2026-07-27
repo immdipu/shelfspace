@@ -48,8 +48,17 @@ final class StorageSettingsViewController: SettingsPaneViewController {
         )
     }
 
+    private var storageRefreshScheduled = false
+
     @objc private func storageDidChange() {
-        updateStorageUsage()
+        // Saves fire on every capture; coalesce so we scan the folder at
+        // most once per second while the pane is open
+        guard !storageRefreshScheduled else { return }
+        storageRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.storageRefreshScheduled = false
+            self?.updateStorageUsage()
+        }
     }
 
     private func buildSections() {

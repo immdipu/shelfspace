@@ -7,6 +7,12 @@ class ClipboardMonitor {
     private let onNewItems: ([FileShelfItem]) -> Void
     private let tempDirectory: URL
     private var ignoringClipboardUntil: Date?
+    /// True while the screens are asleep or the login session is inactive —
+    /// nothing can be copied, so polling is paused to save battery
+    private var isSystemIdle = false
+    /// Serial queue for image encoding / file copying so captures never
+    /// block the main thread
+    private let processingQueue = DispatchQueue(label: "com.shelfspace.clipboard-processing", qos: .userInitiated)
 
     init(onNewItems: @escaping ([FileShelfItem]) -> Void) {
         self.onNewItems = onNewItems
@@ -17,14 +23,25 @@ class ClipboardMonitor {
         self.tempDirectory = tempDir
 
         self.lastChangeCount = NSPasteboard.general.changeCount
+
+        // Pause polling while the machine can't produce clipboard changes
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(systemDidIdle), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(systemDidResume), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(systemDidIdle), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(systemDidResume), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
     }
 
     func start() {
         stop()
         let interval = SettingsStore.shared.pollingInterval
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let newTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.checkClipboard()
         }
+        // Generous tolerance lets the OS coalesce wakeups with other work —
+        // polling for a counter doesn't need precise timing
+        newTimer.tolerance = interval * 0.4
+        timer = newTimer
 
         NotificationCenter.default.addObserver(self, selector: #selector(pollingIntervalChanged), name: .settingsPollingIntervalChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(monitoringChanged), name: .settingsClipboardMonitoringChanged, object: nil)
@@ -34,6 +51,23 @@ class ClipboardMonitor {
         timer?.invalidate()
         timer = nil
         NotificationCenter.default.removeObserver(self)
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func systemDidIdle() {
+        isSystemIdle = true
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func systemDidResume() {
+        isSystemIdle = false
+        if SettingsStore.shared.clipboardMonitoringEnabled, timer == nil {
+            start()
+        }
     }
 
     @objc private func pollingIntervalChanged() {
@@ -101,59 +135,67 @@ class ClipboardMonitor {
         }
 
         let settings = SettingsStore.shared
-        var newItems: [FileShelfItem] = []
 
         // Strategy: Only process ONE type of content per clipboard change
         // Priority: Files > Images > Text
+        // Pasteboard reads happen here on the main thread; the expensive part
+        // (PNG encoding, file copies) runs on the processing queue.
 
-        // Check for file URLs first (highest priority)
+        var fileURLs: [URL] = []
         if settings.captureFiles, let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] {
-            let fileURLs = urls.filter { $0.isFileURL }
-            if !fileURLs.isEmpty {
-                for url in fileURLs {
-                    if let item = createItemFromURL(url, sourceBundleID: sourceBundleID, sourceName: sourceName) {
+            fileURLs = urls.filter { $0.isFileURL }
+        }
+
+        var images: [NSImage] = []
+        if fileURLs.isEmpty && settings.captureImages {
+            images = (pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage]) ?? []
+        }
+
+        var strings: [String] = []
+        if fileURLs.isEmpty && images.isEmpty && settings.captureText {
+            strings = (pasteboard.readObjects(forClasses: [NSString.self]) as? [String]) ?? []
+        }
+
+        guard !fileURLs.isEmpty || !images.isEmpty || !strings.isEmpty else { return }
+
+        let captureFiles = settings.captureFiles
+        let maxLen = settings.maxTextLength
+
+        processingQueue.async { [weak self] in
+            guard let self = self else { return }
+            var newItems: [FileShelfItem] = []
+
+            for url in fileURLs {
+                if let item = self.createItemFromURL(url, sourceBundleID: sourceBundleID, sourceName: sourceName) {
+                    newItems.append(item)
+                }
+            }
+
+            for (index, image) in images.enumerated() {
+                if let item = self.createItemFromImage(image, index: index, sourceBundleID: sourceBundleID, sourceName: sourceName) {
+                    newItems.append(item)
+                }
+            }
+
+            for string in strings {
+                // Check if it's a file path
+                let url = URL(fileURLWithPath: string)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if captureFiles, let item = self.createItemFromURL(url, sourceBundleID: sourceBundleID, sourceName: sourceName) {
                         newItems.append(item)
                     }
+                } else if string.count > 3 && string.count < maxLen {
+                    // It's regular text content
+                    let textItem = FileShelfItem(textContent: string, origin: .clipboard, sourceAppBundleID: sourceBundleID, sourceAppName: sourceName)
+                    newItems.append(textItem)
                 }
             }
-        }
 
-        // Check for images (second priority) - only if no files were found
-        if newItems.isEmpty && settings.captureImages {
-            if let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage] {
-                if !images.isEmpty {
-                    for (index, image) in images.enumerated() {
-                        if let item = createItemFromImage(image, index: index, sourceBundleID: sourceBundleID, sourceName: sourceName) {
-                            newItems.append(item)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Check for text (lowest priority) - only if no files or images were found
-        if newItems.isEmpty && settings.captureText {
-            let maxLen = settings.maxTextLength
-            if let strings = pasteboard.readObjects(forClasses: [NSString.self]) as? [String] {
-                for string in strings {
-                    // Check if it's a file path
-                    let url = URL(fileURLWithPath: string)
-                    if FileManager.default.fileExists(atPath: url.path) {
-                        if settings.captureFiles, let item = createItemFromURL(url, sourceBundleID: sourceBundleID, sourceName: sourceName) {
-                            newItems.append(item)
-                        }
-                    } else if string.count > 3 && string.count < maxLen {
-                        // It's regular text content
-                        let textItem = FileShelfItem(textContent: string, origin: .clipboard, sourceAppBundleID: sourceBundleID, sourceAppName: sourceName)
-                        newItems.append(textItem)
-                    }
-                }
-            }
-        }
-
-        if !newItems.isEmpty {
+            guard !newItems.isEmpty else { return }
             Logger.debug("Found \(newItems.count) new clipboard items", category: .clipboard)
-            onNewItems(newItems)
+            DispatchQueue.main.async {
+                self.onNewItems(newItems)
+            }
         }
     }
 

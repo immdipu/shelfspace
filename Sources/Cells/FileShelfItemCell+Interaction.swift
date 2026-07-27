@@ -1,8 +1,16 @@
 import Cocoa
+import ImageIO
 
 // MARK: - Configuration & Mouse Events
 
 extension FileShelfItemCell {
+    /// Downsampled image thumbnails keyed by file path — full-resolution
+    /// decodes of large screenshots were the popover's biggest memory cost
+    static let downsampledImageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 300
+        return cache
+    }()
     func configure(with item: FileShelfItem, delegate: FileShelfItemCellDelegate?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -280,12 +288,38 @@ extension FileShelfItemCell {
     }
 
     private func loadImage(from fileURL: URL, completion: @escaping (NSImage?) -> Void) {
+        // Cell previews are ~200pt wide; decoding at 2x that caps CPU and
+        // memory instead of decoding a 5K screenshot at full resolution
+        let maxPixelSize: CGFloat = 480
+        let cacheKey = "\(fileURL.path)#\(Int(maxPixelSize))" as NSString
+
+        if let cached = Self.downsampledImageCache.object(forKey: cacheKey) {
+            completion(cached)
+            return
+        }
+
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = try? Data(contentsOf: fileURL)
+            var thumbnail: NSImage?
+            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                ]
+                if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    thumbnail = NSImage(
+                        cgImage: cgImage,
+                        size: NSSize(width: cgImage.width, height: cgImage.height)
+                    )
+                }
+            }
             DispatchQueue.main.async {
-                if let data = data, let image = NSImage(data: data) {
-                    completion(image)
+                if let thumbnail = thumbnail {
+                    Self.downsampledImageCache.setObject(thumbnail, forKey: cacheKey)
+                    completion(thumbnail)
                 } else {
+                    // Not an ImageIO-readable file; fall back to AppKit
                     completion(NSImage(contentsOf: fileURL))
                 }
             }

@@ -24,6 +24,10 @@ final class PersistenceManager {
     /// Debounce delay in seconds
     private let saveDebounceDelay: TimeInterval = 1.0
 
+    /// Serial queue for disk work (file copies, JSON writes) so saves never
+    /// block the main thread
+    private let persistenceQueue = DispatchQueue(label: "com.shelfspace.persistence", qos: .utility)
+
     private init() {
         // Create Application Support directory
         let fileManager = FileManager.default
@@ -61,31 +65,41 @@ final class PersistenceManager {
         }
     }
 
-    /// Save items immediately
+    /// Save items. Call from the main thread; disk work happens on the
+    /// persistence queue.
     func saveItems(_ items: [FileShelfItem]) {
-        // First, copy files to persistent storage
-        var persistedItems: [FileShelfItem] = []
+        persistenceQueue.async { [weak self] in
+            guard let self = self else { return }
 
-        for item in items {
-            if let persistedItem = copyToPersistentStorage(item) {
-                persistedItems.append(persistedItem)
-            } else {
-                // Keep item even if file copy fails (for text items without files)
-                persistedItems.append(item)
+            // Copy any not-yet-persisted files into storage (disk I/O off
+            // main; the item's fileURL mutation hops back to main)
+            for item in items {
+                self.persistFileIfNeeded(item)
             }
-        }
 
-        // Save items metadata to JSON
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .prettyPrinted
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(persistedItems)
-            try data.write(to: itemsFilePath)
-            Logger.debug("Saved \(persistedItems.count) items to disk", category: .persistence)
-            NotificationCenter.default.post(name: .storageDidChange, object: nil)
-        } catch {
-            Logger.error("Failed to save items: \(error)", category: .persistence)
+            // Snapshot-encode on main so we never serialize items while the
+            // UI mutates them; the encode itself is milliseconds
+            var encoded: Data?
+            DispatchQueue.main.sync {
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                encoded = try? encoder.encode(items)
+            }
+            guard let data = encoded else {
+                Logger.error("Failed to encode items", category: .persistence)
+                return
+            }
+
+            do {
+                try data.write(to: self.itemsFilePath)
+                Logger.debug("Saved \(items.count) items to disk", category: .persistence)
+            } catch {
+                Logger.error("Failed to save items: \(error)", category: .persistence)
+            }
+
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .storageDidChange, object: nil)
+            }
         }
     }
 
@@ -126,46 +140,42 @@ final class PersistenceManager {
 
     // MARK: - File Management
 
-    /// Copy item's file to persistent storage
-    private func copyToPersistentStorage(_ item: FileShelfItem) -> FileShelfItem? {
-        guard let sourceURL = item.fileURL else {
-            // Text items don't have files, return as-is
-            return item
-        }
+    /// Copy the item's file into persistent storage if it isn't there yet.
+    /// Runs on the persistence queue; the fileURL mutation happens on main.
+    private func persistFileIfNeeded(_ item: FileShelfItem) {
+        var sourceURL: URL?
+        DispatchQueue.main.sync { sourceURL = item.fileURL }
 
-        // Check if file is already in persistent storage
-        if sourceURL.path.hasPrefix(filesDirectory.path) {
-            return item
+        guard let source = sourceURL, !source.path.hasPrefix(filesDirectory.path) else {
+            return
         }
 
         // Generate destination URL
-        let filename = sourceURL.lastPathComponent
+        let filename = source.lastPathComponent
         var destURL = filesDirectory.appendingPathComponent(filename)
 
         // Generate unique filename if needed
         var counter = 1
         while FileManager.default.fileExists(atPath: destURL.path) {
-            let name = sourceURL.deletingPathExtension().lastPathComponent
-            let ext = sourceURL.pathExtension
+            let name = source.deletingPathExtension().lastPathComponent
+            let ext = source.pathExtension
             let newName = ext.isEmpty ? "\(name)_\(counter)" : "\(name)_\(counter).\(ext)"
             destURL = filesDirectory.appendingPathComponent(newName)
             counter += 1
         }
 
         do {
-            try FileManager.default.copyItem(at: sourceURL, to: destURL)
+            try FileManager.default.copyItem(at: source, to: destURL)
 
             // Point the live item at the persisted copy. Mutating in place is
             // load-bearing: it stops the next save from copying the same file
             // again (the _1/_2… duplicate explosion) and lets deleteFile(for:)
             // recognize the file as ours when the item is removed.
-            item.fileURL = destURL
+            DispatchQueue.main.sync { item.fileURL = destURL }
 
             Logger.debug("Copied file to persistent storage: \(destURL.lastPathComponent)", category: .persistence)
-            return item
         } catch {
             Logger.error("Failed to copy file to persistent storage: \(error)", category: .persistence)
-            return nil
         }
     }
 
