@@ -69,6 +69,10 @@ class FileShelfViewController: NSViewController {
 
         setupCollectionView()
         loadPersistedItems()
+        applyRetentionPolicy()
+        enforceItemLimits()
+        // Purge files left behind by removed items (runs in background)
+        PersistenceManager.shared.cleanupOrphanedFiles(knownItems: items)
         updateContent()
 
         NotificationCenter.default.addObserver(self, selector: #selector(gridDensityDidChange), name: .gridDensityChanged, object: nil)
@@ -76,6 +80,42 @@ class FileShelfViewController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(clearUnpinnedItems), name: .settingsDidRequestClearUnpinned, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(clearAllHistory), name: .settingsDidRequestClearAll, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(captureTypesChanged), name: .settingsCaptureTypesChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(itemLimitsChanged), name: .settingsMaxItemsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(retentionChanged), name: .settingsRetentionChanged, object: nil)
+    }
+
+    @objc private func itemLimitsChanged() {
+        let before = items.count
+        enforceItemLimits()
+        if items.count != before {
+            PersistenceManager.shared.saveItemsDebounced(items)
+            if isViewLoaded { updateContent() }
+        }
+    }
+
+    @objc private func retentionChanged() {
+        let before = items.count
+        applyRetentionPolicy()
+        if items.count != before {
+            PersistenceManager.shared.saveItemsDebounced(items)
+            if isViewLoaded { updateContent() }
+        }
+    }
+
+    /// Deletes unpinned items older than the auto-clear retention window.
+    func applyRetentionPolicy() {
+        let days = SettingsStore.shared.autoClearDays
+        guard days > 0 else { return }
+        let cutoff = Date().addingTimeInterval(-TimeInterval(days) * 86_400)
+        let expired = items.filter { !$0.isPinned && $0.dateAdded < cutoff }
+        guard !expired.isEmpty else { return }
+        let expiredIDs = Set(expired.map { $0.id })
+        items.removeAll { expiredIDs.contains($0.id) }
+        for item in expired {
+            PersistenceManager.shared.deleteFile(for: item)
+            item.cleanup()
+        }
+        Logger.debug("Auto-cleared \(expired.count) items older than \(days) days", category: .persistence)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
@@ -92,6 +132,11 @@ class FileShelfViewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        let before = items.count
+        applyRetentionPolicy()
+        if items.count != before {
+            PersistenceManager.shared.saveItemsDebounced(items)
+        }
         if !items.isEmpty { updateContent() }
         // Make keyboard navigation work immediately after the popover opens
         view.window?.makeFirstResponder(collectionView)
@@ -336,18 +381,50 @@ class FileShelfViewController: NSViewController {
         }
 
         items.insert(contentsOf: itemsToAdd, at: 0)
+        enforceItemLimits()
 
-        if items.count > maxItems {
-            let itemsToRemove = Array(items.suffix(from: maxItems))
-            items.removeLast(itemsToRemove.count)
-            for item in itemsToRemove {
-                PersistenceManager.shared.deleteFile(for: item)
-                item.cleanup()
-            }
+        if SettingsStore.shared.playCaptureSound {
+            NSSound(named: "Pop")?.play()
         }
 
         PersistenceManager.shared.saveItemsDebounced(items)
         if isViewLoaded { updateContent() }
+    }
+
+    /// Evicts oldest unpinned items over the overall and per-type caps.
+    /// Pinned items never count toward a limit and are never evicted.
+    func enforceItemLimits() {
+        let settings = SettingsStore.shared
+        var evicted: [FileShelfItem] = []
+
+        func evictOverflow(matching predicate: (FileShelfItem) -> Bool, limit: Int) {
+            guard limit > 0 else { return }
+            let unpinnedMatches = items.filter { predicate($0) && !$0.isPinned }
+            let overflow = unpinnedMatches.count - limit
+            guard overflow > 0 else { return }
+            // items is newest-first, so the suffix holds the oldest
+            evicted.append(contentsOf: unpinnedMatches.suffix(overflow))
+        }
+
+        evictOverflow(matching: { $0.isText }, limit: settings.maxTextItems)
+        evictOverflow(matching: { $0.isImage }, limit: settings.maxImageItems)
+        evictOverflow(matching: { !$0.isText && !$0.isImage }, limit: settings.maxFileItems)
+
+        if !evicted.isEmpty {
+            let evictedIDs = Set(evicted.map { $0.id })
+            items.removeAll { evictedIDs.contains($0.id) }
+        }
+
+        evictOverflow(matching: { _ in true }, limit: maxItems)
+        if !evicted.isEmpty {
+            let evictedIDs = Set(evicted.map { $0.id })
+            items.removeAll { evictedIDs.contains($0.id) }
+            for item in evicted {
+                PersistenceManager.shared.deleteFile(for: item)
+                item.cleanup()
+            }
+            Logger.debug("Evicted \(evicted.count) items over limits", category: .clipboard)
+        }
     }
 
     private func isDuplicate(_ a: FileShelfItem, _ b: FileShelfItem) -> Bool {
@@ -391,7 +468,8 @@ class FileShelfViewController: NSViewController {
             item.cleanup()
         }
         items.removeAll { !$0.isPinned }
-        PersistenceManager.shared.saveItemsDebounced(items)
+        PersistenceManager.shared.saveItems(items)
+        PersistenceManager.shared.cleanupOrphanedFiles(knownItems: items)
         updateContent()
     }
 
@@ -401,7 +479,8 @@ class FileShelfViewController: NSViewController {
             item.cleanup()
         }
         items.removeAll()
-        PersistenceManager.shared.saveItemsDebounced(items)
+        PersistenceManager.shared.saveItems(items)
+        PersistenceManager.shared.cleanupOrphanedFiles(knownItems: items)
         updateContent()
     }
 

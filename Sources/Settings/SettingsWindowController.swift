@@ -7,14 +7,18 @@ final class SettingsWindowController: NSWindowController {
         let tabViewController = SettingsTabViewController()
         let window = NSWindow(contentViewController: tabViewController)
         window.title = "Settings"
-        window.setContentSize(NSSize(width: 520, height: 420))
-        window.minSize = NSSize(width: 480, height: 380)
         window.styleMask = [.titled, .closable, .miniaturizable]
-        window.center()
+        window.setContentSize(NSSize(width: SettingsPaneViewController.paneWidth, height: 420))
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("SettingsWindow")
-        window.titlebarAppearsTransparent = true
+        // The app's palette is dark; pin the window so system controls
+        // (switches, popups, toolbar, sheets) match in Light Mode too
+        window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = AppColors.background
+        // Honor the saved position; center only on first-ever launch
+        if !window.setFrameUsingName("SettingsWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("SettingsWindow")
 
         super.init(window: window)
     }
@@ -25,7 +29,6 @@ final class SettingsWindowController: NSWindowController {
 
     func show() {
         guard let window = window else { return }
-        window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -41,10 +44,11 @@ final class SettingsTabViewController: NSTabViewController {
         tabStyle = .toolbar
         canPropagateSelectedChildViewControllerTitle = true
 
-        let controllers: [NSViewController] = [
+        let controllers: [SettingsPaneViewController] = [
             GeneralSettingsViewController(),
             AppearanceSettingsViewController(),
             ClipboardSettingsViewController(),
+            PrivacySettingsViewController(),
             StorageSettingsViewController(),
             AdvancedSettingsViewController(),
             AboutSettingsViewController()
@@ -52,17 +56,13 @@ final class SettingsTabViewController: NSTabViewController {
 
         controllers.forEach { addChild($0) }
 
-        // Set icons
-        let icons = ["gearshape", "paintbrush", "doc.on.clipboard", "tray.full", "gearshape.2", "info.circle"]
+        // Toolbar icons come from each pane's own symbol
         for (index, item) in tabViewItems.enumerated() {
-            if index < icons.count {
-                item.image = NSImage(systemSymbolName: icons[index], accessibilityDescription: item.label)
-            }
+            guard controllers.indices.contains(index) else { continue }
+            item.image = NSImage(
+                systemSymbolName: controllers[index].paneSymbolName,
+                accessibilityDescription: item.label
+            )
         }
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        view.window?.backgroundColor = AppColors.background
     }
 }

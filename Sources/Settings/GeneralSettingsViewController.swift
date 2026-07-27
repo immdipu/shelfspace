@@ -1,9 +1,10 @@
 import Cocoa
 
 final class GeneralSettingsViewController: SettingsPaneViewController {
-    private let showMenuBarIconToggle = NSSwitch()
-    private let launchAtLoginToggle = NSSwitch()
-    private let showInDockToggle = NSSwitch()
+    private lazy var launchAtLoginToggle = makeSwitch(action: #selector(launchAtLoginChanged))
+    private lazy var showInDockToggle = makeSwitch(action: #selector(showInDockChanged))
+    private lazy var hotKeyEnabledToggle = makeSwitch(action: #selector(hotKeyEnabledChanged))
+    private let hotKeyRecorder = HotKeyRecorderButton()
 
     init() {
         super.init(title: "General", symbolName: "gearshape")
@@ -15,45 +16,38 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        configureControls()
         buildSections()
-        syncUI()
-
-        NotificationCenter.default.addObserver(self, selector: #selector(syncUI), name: .settingsDidChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(syncUI), name: .settingsDidReset, object: nil)
-    }
-
-    deinit { NotificationCenter.default.removeObserver(self) }
-
-    private func configureControls() {
-        showMenuBarIconToggle.target = self
-        showMenuBarIconToggle.action = #selector(showMenuBarIconChanged)
-        showMenuBarIconToggle.controlSize = .small
-
-        launchAtLoginToggle.target = self
-        launchAtLoginToggle.action = #selector(launchAtLoginChanged)
-        launchAtLoginToggle.controlSize = .small
-
-        showInDockToggle.target = self
-        showInDockToggle.action = #selector(showInDockChanged)
-        showInDockToggle.controlSize = .small
+        applyState()
     }
 
     private func buildSections() {
-        let systemSection = makeSection(
+        addSection(makeSection(
             title: "System",
             rows: [
-                makeRow(label: "Show menu bar icon", control: showMenuBarIconToggle),
                 makeRow(label: "Launch at login", control: launchAtLoginToggle),
-                makeRow(label: "Show in Dock", control: showInDockToggle)
+                makeRow(
+                    label: "Show in Dock",
+                    description: "Also show ShelfSpace in the Dock and app switcher",
+                    control: showInDockToggle
+                )
             ]
-        )
+        ))
 
-        addSection(systemSection)
-    }
-
-    @objc private func showMenuBarIconChanged() {
-        SettingsStore.shared.showMenuBarIcon = showMenuBarIconToggle.state == .on
+        addSection(makeSection(
+            title: "Keyboard Shortcut",
+            rows: [
+                makeRow(
+                    label: "Open ShelfSpace anywhere",
+                    description: "Toggle the popover from any app",
+                    control: hotKeyEnabledToggle
+                ),
+                makeRow(
+                    label: "Shortcut",
+                    description: "Click, then press a new key combination",
+                    control: hotKeyRecorder
+                )
+            ]
+        ))
     }
 
     @objc private func launchAtLoginChanged() {
@@ -61,7 +55,7 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         let success = SettingsStore.shared.setLaunchAtLoginEnabled(enabled)
         if !success {
             showLaunchAtLoginError()
-            syncUI()
+            applyState()
         }
     }
 
@@ -69,10 +63,16 @@ final class GeneralSettingsViewController: SettingsPaneViewController {
         SettingsStore.shared.showInDock = showInDockToggle.state == .on
     }
 
-    @objc private func syncUI() {
-        showMenuBarIconToggle.state = SettingsStore.shared.showMenuBarIcon ? .on : .off
+    @objc private func hotKeyEnabledChanged() {
+        SettingsStore.shared.globalHotKeyEnabled = hotKeyEnabledToggle.state == .on
+    }
+
+    override func applyState() {
         launchAtLoginToggle.state = SettingsStore.shared.launchAtLoginEnabled ? .on : .off
         showInDockToggle.state = SettingsStore.shared.showInDock ? .on : .off
+        hotKeyEnabledToggle.state = SettingsStore.shared.globalHotKeyEnabled ? .on : .off
+        hotKeyRecorder.isEnabled = SettingsStore.shared.globalHotKeyEnabled
+        hotKeyRecorder.refreshTitle()
     }
 
     private func showLaunchAtLoginError() {

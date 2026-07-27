@@ -1,5 +1,10 @@
 import Foundation
 
+extension Notification.Name {
+    /// Posted after files are added to or removed from persistent storage
+    static let storageDidChange = Notification.Name("storageDidChange")
+}
+
 /// Manages persistence of shelf items to disk
 final class PersistenceManager {
     static let shared = PersistenceManager()
@@ -78,6 +83,7 @@ final class PersistenceManager {
             let data = try encoder.encode(persistedItems)
             try data.write(to: itemsFilePath)
             Logger.debug("Saved \(persistedItems.count) items to disk", category: .persistence)
+            NotificationCenter.default.post(name: .storageDidChange, object: nil)
         } catch {
             Logger.error("Failed to save items: \(error)", category: .persistence)
         }
@@ -149,21 +155,14 @@ final class PersistenceManager {
         do {
             try FileManager.default.copyItem(at: sourceURL, to: destURL)
 
-            // Create new item with updated file URL
-            let persistedItem = FileShelfItem(
-                originalName: item.originalName,
-                fileURL: destURL,
-                mimeType: item.mimeType,
-                fileSize: item.fileSize,
-                origin: item.origin,
-                textContent: item.textContent,
-                id: item.id,
-                dateAdded: item.dateAdded,
-                isPinned: item.isPinned
-            )
+            // Point the live item at the persisted copy. Mutating in place is
+            // load-bearing: it stops the next save from copying the same file
+            // again (the _1/_2… duplicate explosion) and lets deleteFile(for:)
+            // recognize the file as ours when the item is removed.
+            item.fileURL = destURL
 
             Logger.debug("Copied file to persistent storage: \(destURL.lastPathComponent)", category: .persistence)
-            return persistedItem
+            return item
         } catch {
             Logger.error("Failed to copy file to persistent storage: \(error)", category: .persistence)
             return nil
@@ -185,23 +184,42 @@ final class PersistenceManager {
         }
     }
 
-    /// Clean up orphaned files (files in storage that aren't referenced by any item)
+    /// Clean up orphaned files (files in storage that aren't referenced by any
+    /// item). Runs in the background — the folder can hold tens of thousands
+    /// of files after the historic duplicate-copy bug.
     func cleanupOrphanedFiles(knownItems: [FileShelfItem]) {
-        let fileManager = FileManager.default
-        guard let contents = try? fileManager.contentsOfDirectory(at: filesDirectory, includingPropertiesForKeys: nil) else {
-            return
-        }
-
         let knownPaths = Set(knownItems.compactMap { $0.fileURL?.path })
+        let directory = filesDirectory
 
-        for fileURL in contents {
-            if !knownPaths.contains(fileURL.path) {
+        DispatchQueue.global(qos: .utility).async {
+            let fileManager = FileManager.default
+            guard let contents = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) else { return }
+
+            let recentCutoff = Date().addingTimeInterval(-30)
+            var removed = 0
+            for fileURL in contents where !knownPaths.contains(fileURL.path) {
+                // Skip files created moments ago — they may belong to an item
+                // captured while this sweep was running
+                if let modified = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   modified > recentCutoff {
+                    continue
+                }
                 do {
                     try fileManager.removeItem(at: fileURL)
-                    Logger.debug("Cleaned up orphaned file: \(fileURL.lastPathComponent)", category: .persistence)
+                    removed += 1
                 } catch {
                     Logger.error("Failed to clean up orphaned file: \(error)", category: .persistence)
                 }
+            }
+
+            if removed > 0 {
+                Logger.debug("Cleaned up \(removed) orphaned files", category: .persistence)
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .storageDidChange, object: nil)
             }
         }
     }
