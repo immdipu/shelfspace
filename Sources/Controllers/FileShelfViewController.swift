@@ -1,5 +1,10 @@
 import Cocoa
 
+extension Notification.Name {
+    /// Posted when the pointer has left the popover and it should auto-close
+    static let popoverShouldAutoClose = Notification.Name("popoverShouldAutoClose")
+}
+
 class FileShelfViewController: NSViewController {
     // MARK: - UI Components
 
@@ -33,6 +38,7 @@ class FileShelfViewController: NSViewController {
     var filteredItems: [FileShelfItem] = []
     var maxItems: Int { SettingsStore.shared.maxItems }
     let tempDirectory: URL
+    private var autoCloseTimer: Timer?
 
     // MARK: - Initialization
 
@@ -82,6 +88,104 @@ class FileShelfViewController: NSViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(captureTypesChanged), name: .settingsCaptureTypesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(itemLimitsChanged), name: .settingsMaxItemsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(retentionChanged), name: .settingsRetentionChanged, object: nil)
+
+        // Track the pointer over the whole popover for the auto-close setting
+        view.addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    // MARK: - Auto-Close on Pointer Exit
+
+    override func mouseEntered(with event: NSEvent) {
+        cancelAutoClose()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard SettingsStore.shared.autoClosePopover, view.window != nil else { return }
+        scheduleAutoClose()
+    }
+
+    private func scheduleAutoClose() {
+        autoCloseTimer?.invalidate()
+        // Grace period, re-checked so a drag in progress or a quick return
+        // of the pointer never closes the popover under the user
+        autoCloseTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] timer in
+            guard let self = self, let window = self.view.window, window.isVisible else {
+                timer.invalidate()
+                return
+            }
+            // Mid-drag (or any button held): keep waiting
+            if NSEvent.pressedMouseButtons != 0 { return }
+            // Pointer came back without a mouseEntered (e.g. over the arrow)
+            if window.frame.contains(NSEvent.mouseLocation) {
+                timer.invalidate()
+                self.autoCloseTimer = nil
+                return
+            }
+            timer.invalidate()
+            self.autoCloseTimer = nil
+            NotificationCenter.default.post(name: .popoverShouldAutoClose, object: nil)
+        }
+    }
+
+    private func cancelAutoClose() {
+        autoCloseTimer?.invalidate()
+        autoCloseTimer = nil
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        cancelAutoClose()
+    }
+
+    /// Staggered entrance for the visible cards when the popover opens —
+    /// each card slides up and fades in slightly after the previous one.
+    func animateOpenCascade() {
+        guard isViewLoaded else { return }
+
+        let cells = collectionView.visibleItems()
+            .compactMap { item -> (view: NSView, y: CGFloat)? in
+                guard item.view.layer != nil else { return nil }
+                return (item.view, item.view.frame.minY)
+            }
+            .sorted { $0.y < $1.y }
+
+        let baseDelay: CFTimeInterval = 0.06
+        let step: CFTimeInterval = 0.025
+        let maxStaggered = 14  // beyond this, cards share the last delay
+
+        for (index, cell) in cells.enumerated() {
+            guard let layer = cell.view.layer else { continue }
+            layer.removeAnimation(forKey: "openCascade")
+
+            let delay = baseDelay + step * CFTimeInterval(min(index, maxStaggered))
+
+            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = cell.view.isFlipped ? 14 : -14
+            rise.toValue = 0
+
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.96
+            scale.toValue = 1.0
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.0
+            fade.toValue = 1.0
+
+            let group = CAAnimationGroup()
+            group.animations = [rise, scale, fade]
+            group.duration = 0.28
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.beginTime = CACurrentMediaTime() + delay
+            // Hidden until its turn, then animates in
+            group.fillMode = .backwards
+
+            layer.add(group, forKey: "openCascade")
+        }
     }
 
     @objc private func itemLimitsChanged() {

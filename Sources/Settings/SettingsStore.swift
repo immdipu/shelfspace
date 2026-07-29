@@ -53,6 +53,7 @@ final class SettingsStore {
         static let globalHotKeyKeyCode = "settings.globalHotKeyKeyCode"
         static let globalHotKeyModifiers = "settings.globalHotKeyModifiers"
         static let playCaptureSound = "settings.playCaptureSound"
+        static let autoClosePopover = "settings.autoClosePopover"
     }
 
     private enum Defaults {
@@ -78,6 +79,7 @@ final class SettingsStore {
         static let globalHotKeyKeyCode = 9        // kVK_ANSI_V
         static let globalHotKeyModifiers = 768    // cmdKey | shiftKey (Carbon)
         static let playCaptureSound = false
+        static let autoClosePopover = false
     }
 
     private init() {
@@ -104,6 +106,7 @@ final class SettingsStore {
             Keys.globalHotKeyKeyCode: Defaults.globalHotKeyKeyCode,
             Keys.globalHotKeyModifiers: Defaults.globalHotKeyModifiers,
             Keys.playCaptureSound: Defaults.playCaptureSound,
+            Keys.autoClosePopover: Defaults.autoClosePopover,
         ])
     }
 
@@ -311,6 +314,17 @@ final class SettingsStore {
         get { bool(forKey: Keys.playCaptureSound, default: Defaults.playCaptureSound) }
         set {
             defaults.set(newValue, forKey: Keys.playCaptureSound)
+            NotificationCenter.default.post(name: .settingsDidChange, object: nil)
+        }
+    }
+
+    // MARK: - Popover Behavior
+
+    /// When on, the popover closes shortly after the pointer leaves it
+    var autoClosePopover: Bool {
+        get { bool(forKey: Keys.autoClosePopover, default: Defaults.autoClosePopover) }
+        set {
+            defaults.set(newValue, forKey: Keys.autoClosePopover)
             NotificationCenter.default.post(name: .settingsDidChange, object: nil)
         }
     }
