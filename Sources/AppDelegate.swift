@@ -43,6 +43,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             showSettingsWindow()
         }
 
+        // Dev convenience: `open ShelfSpace.app --args --popover` opens the popover at launch
+        if CommandLine.arguments.contains("--popover") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                NSApp.activate(ignoringOtherApps: true)
+                self?.showPopover(nil)
+            }
+        }
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(popoverShouldAutoClose),

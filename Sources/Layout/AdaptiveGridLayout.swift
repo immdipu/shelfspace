@@ -66,8 +66,22 @@ extension DesignSystem.CardSize {
 }
 
 class AdaptiveGridLayout: NSCollectionViewLayout {
-    private var itemAttributes: [NSCollectionViewLayoutAttributes] = []
+    /// Item attributes per section
+    private var sectionItemAttributes: [[NSCollectionViewLayoutAttributes]] = []
+    /// One header per section when `showsSectionHeaders` is on
+    private var headerAttributes: [NSCollectionViewLayoutAttributes] = []
+    /// Each section header's y in collection-view coordinates. The pinned
+    /// header is a separate overlay (see FileShelfViewController), so the
+    /// layout stays static while scrolling and never invalidates per tick.
+    private(set) var headerOrigins: [CGFloat] = []
+    /// Called after every rebuild so the pinned header can resync
+    var didPrepare: (() -> Void)?
     private var contentSize = NSSize.zero
+
+    /// On when items are grouped by source app
+    var showsSectionHeaders = false {
+        didSet { if showsSectionHeaders != oldValue { invalidateLayout() } }
+    }
 
     var viewMode: DesignSystem.ViewMode {
         return GridDensityManager.shared.currentViewMode
@@ -98,83 +112,104 @@ class AdaptiveGridLayout: NSCollectionViewLayout {
 
     override func prepare() {
         super.prepare()
+        defer { didPrepare?() }
+
+        sectionItemAttributes.removeAll()
+        headerAttributes.removeAll()
+        headerOrigins.removeAll()
+
         guard let collectionView = collectionView else { return }
-
-        itemAttributes.removeAll()
-
-        let numberOfItems = collectionView.numberOfItems(inSection: 0)
-        if numberOfItems == 0 {
-            contentSize = NSSize.zero
+        let sections = collectionView.numberOfSections
+        let availableWidth = collectionView.bounds.width
+        guard sections > 0 else {
+            contentSize = .zero
             return
         }
 
-        let availableWidth = collectionView.bounds.width
-
-        if viewMode == .grid {
-            prepareGridLayout(numberOfItems: numberOfItems, availableWidth: availableWidth)
-        } else {
-            prepareListLayout(numberOfItems: numberOfItems, availableWidth: availableWidth)
-        }
-    }
-
-    private func prepareGridLayout(numberOfItems: Int, availableWidth: CGFloat) {
+        let isGrid = viewMode == .grid
         let currentDensity = density
-        let cols = currentDensity.columnsCount
-        let inset = currentDensity.sectionInset
-        let gap = currentDensity.gap
-        let itemWidth = floor((availableWidth - inset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let itemHeight = currentDensity.itemHeight
+        let cols = isGrid ? currentDensity.columnsCount : 1
+        let hInset: CGFloat = isGrid ? currentDensity.sectionInset : 0
+        let vInset: CGFloat = isGrid ? currentDensity.sectionInset : 4
+        let gap: CGFloat = isGrid ? currentDensity.gap : 0
+        let itemHeight = isGrid ? currentDensity.itemHeight : DesignSystem.ListCard.height
+        let itemWidth = isGrid
+            ? floor((availableWidth - hInset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
+            : availableWidth
 
-        for item in 0..<numberOfItems {
-            let indexPath = IndexPath(item: item, section: 0)
-            let attributes = NSCollectionViewLayoutAttributes(forItemWith: indexPath)
+        var y = vInset
+        var totalItems = 0
 
-            let row = item / cols
-            let col = item % cols
+        for section in 0..<sections {
+            let numberOfItems = collectionView.numberOfItems(inSection: section)
+            totalItems += numberOfItems
 
-            let x = inset + CGFloat(col) * (itemWidth + gap)
-            let y = inset + CGFloat(row) * (itemHeight + gap)
+            if showsSectionHeaders {
+                let header = NSCollectionViewLayoutAttributes(
+                    forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
+                    with: IndexPath(item: 0, section: section)
+                )
+                header.frame = NSRect(x: 0, y: y, width: availableWidth, height: DesignSystem.GroupHeader.height)
+                headerAttributes.append(header)
+                headerOrigins.append(y)
+                y += DesignSystem.GroupHeader.height + DesignSystem.GroupHeader.itemsTopGap
+            }
 
-            attributes.frame = NSRect(x: x, y: y, width: itemWidth, height: itemHeight)
-            itemAttributes.append(attributes)
+            var attributes: [NSCollectionViewLayoutAttributes] = []
+            attributes.reserveCapacity(numberOfItems)
+            for item in 0..<numberOfItems {
+                let attr = NSCollectionViewLayoutAttributes(forItemWith: IndexPath(item: item, section: section))
+                let row = item / cols
+                let col = item % cols
+                attr.frame = NSRect(
+                    x: hInset + CGFloat(col) * (itemWidth + gap),
+                    y: y + CGFloat(row) * (itemHeight + gap),
+                    width: itemWidth,
+                    height: itemHeight
+                )
+                attributes.append(attr)
+            }
+            sectionItemAttributes.append(attributes)
+
+            let rows = (numberOfItems + cols - 1) / cols
+            if rows > 0 {
+                y += CGFloat(rows) * itemHeight + CGFloat(rows - 1) * gap
+            }
+            if showsSectionHeaders && section < sections - 1 {
+                y += DesignSystem.GroupHeader.sectionSpacing
+            }
         }
 
-        let numberOfRows = (numberOfItems + cols - 1) / cols
-        contentSize = NSSize(
-            width: availableWidth,
-            height: inset * 2 + CGFloat(numberOfRows) * itemHeight + CGFloat(max(0, numberOfRows - 1)) * gap
-        )
-    }
-
-    private func prepareListLayout(numberOfItems: Int, availableWidth: CGFloat) {
-        let inset: CGFloat = 4
-        let itemHeight = DesignSystem.ListCard.height
-
-        for item in 0..<numberOfItems {
-            let indexPath = IndexPath(item: item, section: 0)
-            let attributes = NSCollectionViewLayoutAttributes(forItemWith: indexPath)
-
-            let y = inset + CGFloat(item) * itemHeight
-
-            attributes.frame = NSRect(x: 0, y: y, width: availableWidth, height: itemHeight)
-            itemAttributes.append(attributes)
+        if totalItems == 0 && !showsSectionHeaders {
+            contentSize = .zero
+        } else {
+            contentSize = NSSize(width: availableWidth, height: y + vInset)
         }
-
-        contentSize = NSSize(
-            width: availableWidth,
-            height: inset * 2 + CGFloat(numberOfItems) * itemHeight
-        )
     }
 
     override var collectionViewContentSize: NSSize { contentSize }
 
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
-        return itemAttributes.filter { $0.frame.intersects(rect) }
+        var result = headerAttributes.filter { $0.frame.intersects(rect) }
+        for section in sectionItemAttributes {
+            // Rows are y-sorted: skip sections entirely outside the rect
+            guard let first = section.first, let last = section.last,
+                  first.frame.minY <= rect.maxY, last.frame.maxY >= rect.minY else { continue }
+            result.append(contentsOf: section.filter { $0.frame.intersects(rect) })
+        }
+        return result
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
-        guard indexPath.item < itemAttributes.count else { return nil }
-        return itemAttributes[indexPath.item]
+        guard indexPath.section < sectionItemAttributes.count,
+              indexPath.item < sectionItemAttributes[indexPath.section].count else { return nil }
+        return sectionItemAttributes[indexPath.section][indexPath.item]
+    }
+
+    override func layoutAttributesForSupplementaryView(ofKind elementKind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        guard elementKind == NSCollectionView.elementKindSectionHeader,
+              indexPath.section < headerAttributes.count else { return nil }
+        return headerAttributes[indexPath.section]
     }
 
     override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {

@@ -76,6 +76,15 @@ enum DesignSystem {
         static let spacing: CGFloat = 0  // items are flush, hover fills
     }
 
+    // MARK: - App Group Header (group-by-app sections)
+
+    enum GroupHeader {
+        static let height: CGFloat = 32
+        static let sectionSpacing: CGFloat = 10
+        static let itemsTopGap: CGFloat = 4
+        static let iconSize: CGFloat = 16
+    }
+
     // MARK: - Action Buttons
 
     enum ActionButton {

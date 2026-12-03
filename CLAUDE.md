@@ -40,7 +40,9 @@ Entry flow: `Sources/main.swift` → `AppDelegate` sets up the NSStatusItem, the
 
 **Persistence:** `PersistenceManager.shared` saves items to Application Support as JSON; use `saveItemsDebounced` for routine mutations.
 
-**Settings UI:** `SettingsWindowController.shared` with per-pane view controllers in `Sources/Settings/` (all subclassing `SettingsPaneViewController`). The base class owns the section/row builders (`makeSection`, `makeRow`, `makeActionRow`), popup sync (`select`), sheet confirmations (`confirm`), and the settings-change observer — panes override `applyState()` instead of registering their own observers. Panes size the window per tab via `preferredContentSize`. The window is pinned to `.darkAqua` since `AppColors` is a dark-only palette. `open ShelfSpace.app --args --settings` opens the settings window at launch (dev convenience).
+**Settings UI:** `SettingsWindowController.shared` with per-pane view controllers in `Sources/Settings/` (all subclassing `SettingsPaneViewController`). The base class owns the section/row builders (`makeSection`, `makeRow`, `makeActionRow`), popup sync (`select`), sheet confirmations (`confirm`), and the settings-change observer — panes override `applyState()` instead of registering their own observers. Panes size the window per tab via `preferredContentSize`. The window is pinned to `.darkAqua` since `AppColors` is a dark-only palette. `open ShelfSpace.app --args --settings` opens the settings window at launch; `--popover` opens the popover at launch (dev conveniences).
+
+**Group by app:** the header's group toggle (persisted as `groupByApp` in UserDefaults) switches `FileShelfViewController` to one collection-view section per source app (`displayGroups: [AppGroup]`, ordered by most recent item; items with no source app fall into "Other"). `AdaptiveGridLayout.showsSectionHeaders` lays out an `AppGroupHeaderView` per section. Index-path access goes through `item(at:)` / `indexPath(of:)` — don't index `filteredItems` by `indexPath.item` directly. The pinned (sticky) group header is a separate overlay view inside the scroll view, positioned from `AdaptiveGridLayout.headerOrigins` on every clip-view bounds change — the layout itself stays static while scrolling; don't move header attributes per scroll tick (it lags a frame behind fast scrolling). Each group header has a two-click delete that removes the group's unpinned items within the current filter/search (`deleteGroup(withKey:)`).
 
 **Global hotkey:** `HotKeyManager.shared` (Carbon `RegisterEventHotKey`, no Accessibility permission needed) toggles the popover; default ⌘⇧V, configured in the General pane via `HotKeyRecorderButton`.
 
@@ -52,4 +54,5 @@ Entry flow: `Sources/main.swift` → `AppDelegate` sets up the NSStatusItem, the
 
 - NSButton has no `titleLabel` (unlike UIKit) — set `title` directly.
 - NSCollectionView cells do setup in `loadView()`, not `init`.
+- Cells must come from `makeItem(withIdentifier:)` (reuse pool) — never construct `FileShelfItemCell()` in the data source; building its ~40-subview hierarchy per row causes scroll jitter.
 - Wrap CALayer property changes in `CATransaction.setDisableActions(true)` to avoid implicit animations.
