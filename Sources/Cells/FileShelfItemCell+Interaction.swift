@@ -11,7 +11,7 @@ extension FileShelfItemCell {
         cache.countLimit = 300
         return cache
     }()
-    func configure(with item: FileShelfItem, delegate: FileShelfItemCellDelegate?) {
+    func configure(with item: FileShelfItem, delegate: FileShelfItemCellDelegate?, showsSourceIcon: Bool = true) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -31,8 +31,9 @@ extension FileShelfItemCell {
             listIconView.image = typeIcon.withSymbolConfiguration(config16)
         }
 
-        // Source app icon
-        let sourceIcon = item.sourceAppIcon
+        // Source app icon (left out when grouped by app: the section header
+        // already names the app, so a per-row repeat is noise)
+        let sourceIcon = showsSourceIcon ? item.sourceAppIcon : nil
         gridSourceAppIcon.image = sourceIcon
         gridSourceAppIcon.isHidden = (sourceIcon == nil)
         listSourceAppIcon.image = sourceIcon
@@ -53,19 +54,22 @@ extension FileShelfItemCell {
         // List mode data
         listNameLabel.stringValue = displayName
 
-        // List subtitle varies by type
+        // List subtitle: when it was copied + a detail. (It used to repeat the
+        // text's first line, duplicating the title directly above it.)
         if item.isText, let content = item.textContent {
-            listSubtitleLabel.stringValue = content.components(separatedBy: .newlines)
-                .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+            listSubtitleLabel.stringValue = "\(Self.formattedTime(item.dateAdded)) · \(content.count) chars"
         } else {
-            listSubtitleLabel.stringValue = item.formattedFileSize
+            listSubtitleLabel.stringValue = "\(Self.formattedTime(item.dateAdded)) · \(item.formattedFileSize)"
         }
 
-        // Setup preview area content based on type
-        setupPreviewContent(for: item)
-
-        // Setup list icon based on type
-        setupListIcon(for: item)
+        // Only build what the active mode shows: rendering grid preview
+        // images (offscreen text drawing) for invisible list rows was a big
+        // per-row cost while scrolling. A mode switch reconfigures via reload.
+        if currentViewMode == .grid {
+            setupPreviewContent(for: item)
+        } else {
+            setupListIcon(for: item)
+        }
 
         // Preview button visibility: only previewable items; compact grid
         // cards are too narrow for a fourth button (Space still previews)
@@ -336,6 +340,25 @@ extension FileShelfItemCell {
         }
     }
 
+    // Cached: configure() runs per row and DateFormatter creation is costly
+    private static let todayTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f
+    }()
+    private static let fullDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, h:mm a"
+        return f
+    }()
+
+    static func formattedTime(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return todayTimeFormatter.string(from: date)
+        }
+        return fullDateFormatter.string(from: date)
+    }
+
     static func makeDisplayName(for item: FileShelfItem) -> String {
         if item.isImage {
             if let fileURL = item.fileURL, !fileURL.lastPathComponent.isEmpty {
@@ -351,7 +374,9 @@ extension FileShelfItemCell {
                 let firstLine = content
                     .components(separatedBy: .newlines)
                     .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
-                let preview = String(firstLine.prefix(15)).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Generous cap: the labels truncate with an ellipsis at their
+                // real width (a hard prefix(15) cut titles mid-word)
+                let preview = String(firstLine.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
                 return preview.isEmpty ? "Text Note" : preview
             }
             let formatter = DateFormatter()
@@ -477,9 +502,9 @@ extension FileShelfItemCell {
     }
 
     func setupMouseTracking() {
-        for area in view.trackingAreas {
-            view.removeTrackingArea(area)
-        }
+        // .inVisibleRect keeps the area current, so a reused cell keeps its
+        // existing one instead of churning tracking areas on every scroll
+        guard view.trackingAreas.isEmpty else { return }
         // Use .activeAlways since popover windows may not be key
         let area = NSTrackingArea(
             rect: view.bounds,

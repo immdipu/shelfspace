@@ -11,8 +11,8 @@ extension FileShelfViewController: NSCollectionViewDelegate {
 
         var draggingItems: [NSDraggingItem] = []
         for indexPath in indexPaths {
-            let item = filteredItems[indexPath.item]
-            if let draggingItem = item.createDraggingItem() {
+            guard let shelfItem = item(at: indexPath) else { continue }
+            if let draggingItem = shelfItem.createDraggingItem() {
                 draggingItems.append(draggingItem)
             }
         }

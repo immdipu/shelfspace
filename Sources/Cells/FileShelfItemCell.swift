@@ -1,6 +1,8 @@
 import Cocoa
 
 class FileShelfItemCell: NSCollectionViewItem {
+    static let reuseIdentifier = NSUserInterfaceItemIdentifier("FileShelfItemCell")
+
     weak var delegate: FileShelfItemCellDelegate?
 
     // MARK: - Shared State
@@ -8,6 +10,8 @@ class FileShelfItemCell: NSCollectionViewItem {
     var fileItem: FileShelfItem?
     var isHovering = false
     var currentViewMode: DesignSystem.ViewMode = .list
+    /// Which constraint set is currently active, so reuse skips the swap
+    private var appliedViewMode: DesignSystem.ViewMode?
     var thumbnailLoadToken = UUID()
     var listIconLoadToken = UUID()
     var textLoadToken = UUID()
@@ -521,8 +525,23 @@ class FileShelfItemCell: NSCollectionViewItem {
         ]
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        fileItem = nil
+        // Invalidate any in-flight async thumbnail/text loads for the old item
+        thumbnailLoadToken = UUID()
+        listIconLoadToken = UUID()
+        textLoadToken = UUID()
+        // Drop leftover animations (open cascade, copy pulse) from the old use
+        view.layer?.removeAllAnimations()
+        gridContainer.layer?.removeAllAnimations()
+        listContainer.layer?.removeAllAnimations()
+    }
+
     func applyViewMode(_ mode: DesignSystem.ViewMode) {
         currentViewMode = mode
+        guard appliedViewMode != mode else { return }
+        appliedViewMode = mode
 
         if mode == .grid {
             NSLayoutConstraint.deactivate(listConstraints)
@@ -550,13 +569,6 @@ class FileShelfItemCell: NSCollectionViewItem {
 
         if previewArea.bounds.width > 0 {
             textPreviewLabel.preferredMaxLayoutWidth = previewArea.bounds.width - 20
-        }
-
-        if let item = fileItem, item.isText, currentViewMode == .grid {
-            Logger.debug(
-                "Layout check: preview=\(previewArea.frame) textLabel=\(textPreviewLabel.frame) hidden=\(textPreviewLabel.isHidden) len=\(textPreviewLabel.stringValue.count)",
-                category: .cell
-            )
         }
     }
 

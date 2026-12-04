@@ -4,6 +4,7 @@ protocol HeaderViewDelegate: AnyObject {
     func headerViewDidTapSettings(_ headerView: HeaderView)
     func headerViewDidTapClose(_ headerView: HeaderView)
     func headerViewDidTapSearch(_ headerView: HeaderView)
+    func headerViewDidToggleGroup(_ headerView: HeaderView)
 }
 
 class HeaderView: NSView {
@@ -11,6 +12,7 @@ class HeaderView: NSView {
 
     private let logoView = NSView()
     private let titleLabel = NSTextField()
+    private let groupButton = HeaderButton(symbolName: "rectangle.3.group", label: "Group by app")
     private let searchButton = HeaderButton(symbolName: "magnifyingglass", label: "Search")
     private let settingsButton = HeaderButton(symbolName: "gearshape", label: "Settings")
     private let closeButton = HeaderButton(symbolName: "xmark", label: "Close")
@@ -87,13 +89,18 @@ class HeaderView: NSView {
     }
 
     private func setupButtons() {
+        groupButton.translatesAutoresizingMaskIntoConstraints = false
         searchButton.translatesAutoresizingMaskIntoConstraints = false
         settingsButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(groupButton)
         addSubview(searchButton)
         addSubview(settingsButton)
         addSubview(closeButton)
 
+        groupButton.toolTip = "Group by app"
+        groupButton.target = self
+        groupButton.action = #selector(groupClicked)
         searchButton.target = self
         searchButton.action = #selector(searchClicked)
         settingsButton.target = self
@@ -139,6 +146,12 @@ class HeaderView: NSView {
             searchButton.widthAnchor.constraint(equalToConstant: 26),
             searchButton.heightAnchor.constraint(equalToConstant: 26),
 
+            // Group-by-app toggle: gap-1 (4px) from search
+            groupButton.trailingAnchor.constraint(equalTo: searchButton.leadingAnchor, constant: -4),
+            groupButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            groupButton.widthAnchor.constraint(equalToConstant: 26),
+            groupButton.heightAnchor.constraint(equalToConstant: 26),
+
             // Bottom border
             bottomBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomBorder.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -161,7 +174,15 @@ class HeaderView: NSView {
         delegate?.headerViewDidTapSearch(self)
     }
 
+    @objc private func groupClicked() {
+        delegate?.headerViewDidToggleGroup(self)
+    }
+
     // MARK: - Public
+
+    func setGroupByApp(_ on: Bool) {
+        groupButton.setActive(on)
+    }
 
     func updateItemCount(_ count: Int) {
         // No-op: count display removed
@@ -181,6 +202,7 @@ class HeaderView: NSView {
 class HeaderButton: NSButton {
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
+    private var isActive = false
 
     init(symbolName: String, label: String) {
         super.init(frame: .zero)
@@ -220,14 +242,36 @@ class HeaderButton: NSButton {
         trackingArea = area
     }
 
+    /// Accent "on" state for toggle-style header buttons (e.g. group by app)
+    func setActive(_ active: Bool) {
+        isActive = active
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            ctx.allowsImplicitAnimation = true
+            self.applyCurrentStyle()
+        }
+    }
+
+    private func applyCurrentStyle() {
+        if isActive {
+            layer?.backgroundColor = AppColors.accentBadgeBg.cgColor
+            contentTintColor = AppColors.accent
+        } else if isHovered {
+            layer?.backgroundColor = AppColors.backgroundTertiary.cgColor
+            contentTintColor = AppColors.textPrimary
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            contentTintColor = AppColors.textTertiary
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         isHovered = true
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             ctx.allowsImplicitAnimation = true
-            self.layer?.backgroundColor = AppColors.backgroundTertiary.cgColor
-            self.contentTintColor = AppColors.textPrimary
+            self.applyCurrentStyle()
         }
     }
 
@@ -237,8 +281,7 @@ class HeaderButton: NSButton {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             ctx.allowsImplicitAnimation = true
-            self.layer?.backgroundColor = NSColor.clear.cgColor
-            self.contentTintColor = AppColors.textTertiary
+            self.applyCurrentStyle()
         }
     }
 }
